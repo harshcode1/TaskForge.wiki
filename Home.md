@@ -45,7 +45,7 @@ TaskForge is a full-stack project management platform inspired by Jira and Trell
 - 6 JPA entities (User, Project, Task, ProjectMember, Comment, ActivityLog), 3 enums
 - 4 task statuses: TODO / IN_PROGRESS / PENDING / DONE
 - Project access: the owner (`Project.owner`) plus MANAGER / MEMBER members; the global `User.role` (ADMIN / MANAGER / MEMBER) is stored but never used for permissions
-- Flyway-versioned schema in production (V1–V4); Hibernate `ddl-auto=update` for fast local iteration
+- Flyway-versioned schema in production (V1–V5); Hibernate `ddl-auto=update` for fast local iteration
 - 1-command Docker Compose setup (MySQL + Spring Boot + Next.js)
 
 ---
@@ -174,7 +174,8 @@ TaskForge/
 │       ├── V1__init.sql                  Baseline schema (users, projects, tasks, project_members, comments)
 │       ├── V2__activity_logs.sql         activity_logs table
 │       ├── V3__project_members_unique.sql  demote project-level ADMIN, dedupe, unique (project_id, user_id)
-│       └── V4__tasks_project_status_index.sql  index on tasks(project_id, status)
+│       ├── V4__tasks_project_status_index.sql  index on tasks(project_id, status)
+│       └── V5__drop_redundant_tasks_project_index.sql  drops the old single-column project_id index
 │
 ├── backend/src/test/                     25 test classes; resources/application-test.properties (H2)
 ├── backend/perf/                         DEV-only: seed_tasks.sql (100K tasks), measure_task_list.py, raw results
@@ -717,7 +718,7 @@ No database needed: integration tests run on in-memory H2 (MySQL mode) under the
 | `CommentServiceTest` / `ProjectServiceTest` / `ProjectMemberServiceTest` / `DashboardServiceTest` | 10 / 9 / 10 / 3 | access-check failures propagate and nothing is saved; invite / remove rules; member count |
 | Unauthenticated 401 checks + context + profile guard | 14 | `Comment/Dashboard/Project/ProjectMember/TaskControllerIntegrationTest`, `ProjectManagementBackendApplicationTests`, `TestProfileSmokeTest` (guards that tests never touch a real MySQL) |
 
-> Flyway migrations `V3` and `V4` are MySQL SQL, so the H2 tests do not run them. They were verified by Flyway applying `V1`–`V4` to an empty MySQL 8 in the full Docker Compose run (all `success=1`, Hibernate `ddl-auto=validate` passed). There is still no dedicated `AIService` unit test; access to the activity feed and the AI summary endpoint is covered by the integration tests.
+> Flyway migrations `V3`, `V4` and `V5` are MySQL SQL, so the H2 tests do not run them. They were verified by Flyway applying `V1`–`V5` to an empty MySQL 8 in the full Docker Compose run (all `success=1`, Hibernate `ddl-auto=validate` passed). There is still no dedicated `AIService` unit test; access to the activity feed and the AI summary endpoint is covered by the integration tests.
 
 ```bash
 cd backend && ./mvnw test
@@ -738,7 +739,7 @@ frontend: Next.js — port 3000 — depends_on: backend
 
 **Fixed bug:** the backend service previously never set `SPRING_PROFILES_ACTIVE`, so it silently defaulted to `dev` inside the container and ignored `SPRING_DATASOURCE_URL` (which points at `localhost:3306`, unreachable inside a container). Now explicit.
 
-**Second fixed bug:** `frontend/Dockerfile` copies `/app/public` into the final image, but the repo had no `frontend/public`, so `docker compose build` failed (`"/app/public": not found`). An empty tracked `frontend/public/.gitkeep` fixes it. After that, the full stack was verified end to end: all three containers healthy, Flyway applied `V1`–`V4` to an empty MySQL, and the allowed/rejected API calls and the live board behaved as described in §8 and §14.
+**Second fixed bug:** `frontend/Dockerfile` copies `/app/public` into the final image, but the repo had no `frontend/public`, so `docker compose build` failed (`"/app/public": not found`). An empty tracked `frontend/public/.gitkeep` fixes it. After that, the full stack was verified end to end: all three containers healthy, Flyway applied `V1`–`V5` to an empty MySQL, and the allowed/rejected API calls and the live board behaved as described in §8 and §14.
 
 **Access points:**
 - Frontend: `http://localhost:3000`
@@ -797,7 +798,11 @@ The board loads `GET /api/tasks/project/{id}` (optionally `?status=`). Hibernate
 | small project (75 tasks), all tasks | 75 → 75 | 0.43 / 0.45 → 0.43 / 0.35 ms |
 | small project, `status=DONE` (16 returned) | 75 → 16 | 0.39 / 0.36 → 0.27 / 0.26 ms |
 
-**Result:** the index helps only the status-filtered list of a large project (4× fewer rows examined, about 2.5× faster). It does **not** help the unfiltered list (the old foreign-key index is still chosen and every examined row is returned anyway), and for normal-sized projects the gain is about 0.1 ms. The old FK index is now redundant and was left in place. Raw output: `backend/perf/results-*.txt`.
+**Result:** the index helps only the status-filtered list of a large project (4× fewer rows examined, about 2.5× faster). It does **not** help the unfiltered list (the old foreign-key index is still chosen and every examined row is returned anyway), and for normal-sized projects the gain is about 0.1 ms. The older single-column FK index became redundant and `V5` dropped it (below). Raw output: `backend/perf/results-*.txt`.
+
+**Dropping the now-redundant index (`V5`).** After `V4`, the single-column foreign-key index on `tasks.project_id` from `V1` is a left prefix of `idx_tasks_project_status`, so `V5` drops it (it only costs disk and extra work on every task write). The foreign key itself stays: checked on MySQL 8 after the drop, `SHOW CREATE TABLE tasks` still lists the constraint, inserting a task for a missing project fails with error 1452, and deleting a project that still has tasks fails with 1451. The migration is guarded, so it does nothing on a database where that index does not exist under Hibernate's generated name. Flyway applied `V1`–`V5` to an empty MySQL in a full Docker Compose run, and the API worked afterwards.
+
+Does dropping it slow anything down? Two plain before/after runs gave contradictory answers (+3.5% in one, +68% in the other for the big "all tasks" query), because the machine's speed drifts over minutes. So it was re-measured interleaved: 10 rounds alternating "with" and "without" the old index (order flipped each round), 30 timed runs per block, median per block, same 100,000-task data and 8.0.46 server. Median of block medians: **big project, all tasks 53.7 ms with the old index vs 50.8 ms without (-5.5%; without was at least as fast in 6 of 10 rounds)**; big project, `status=DONE` 11.8 ms vs 12.5 ms (+6.4%). The `status=DONE` query uses the composite index in both states, so its +6.4% is a measure of the noise: both differences are within it, and nothing got measurably slower. Rows examined are unchanged (25,000 and 6,250). Block-to-block spread was large (42 to 84 ms), so this shows "no measurable difference", not "faster". Raw output: `backend/perf/results-drop-fk-*.txt`, `compare_drop_fk_index.py`.
 
 ---
 
@@ -833,7 +838,7 @@ The board loads `GET /api/tasks/project/{id}` (optionally `?status=`). Hibernate
 | 🟡 | `window.confirm()` for delete — should be a styled dialog |
 | 🟢 | No pagination — all data loaded at once; activity log caps at last 50 with no "load more" |
 | 🟢 | The STOMP broker is in-memory (one backend instance only); with an expired or invalid token the server answers with an `ERROR` frame and the browser client retries every 4 s until the REST client logs the user out |
-| 🟢 | The project task list has no paging or sorting; migrations `V3`/`V4` are not run by the H2 tests (verified against real MySQL by hand); the old FK index on `tasks.project_id` is now redundant; `project_members.role` still allows `ADMIN` in the column (never written); the frontend has no "remove member" button yet (endpoint exists) |
+| 🟢 | The project task list has no paging or sorting; migrations `V3`–`V5` are not run by the H2 tests (verified against real MySQL by hand); `project_members.role` still allows `ADMIN` in the column (never written); the frontend has no "remove member" button yet (endpoint exists) |
 | 🟢 | No TypeScript or PropTypes — all components untyped |
 | 🟢 | No CI pipeline configured on the repo yet — verification is local (`lint` + `jest` + `mvnw test` + `npm run build`) before every commit, not automated on push |
 
