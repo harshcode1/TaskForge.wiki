@@ -12,7 +12,7 @@
 3. [Architecture](#3-architecture)
 4. [Project Structure](#4-project-structure)
 5. [Backend — Entities & Data Model](#5-backend--entities--data-model)
-6. [Backend — All 25 API Endpoints](#6-backend--all-25-api-endpoints)
+6. [Backend — All 26 API Endpoints](#6-backend--all-26-api-endpoints)
 7. [Backend — Services & Business Logic](#7-backend--services--business-logic)
 8. [Backend — Security & JWT](#8-backend--security--jwt)
 9. [Frontend — Pages](#9-frontend--pages)
@@ -39,14 +39,14 @@ TaskForge is a full-stack project management platform inspired by Jira and Trell
 **Monorepo structure:** Spring Boot REST + WebSocket API (backend) + Next.js App Router (frontend), communicating over stateless JWT-authenticated HTTP plus a STOMP-over-WebSocket channel for live updates.
 
 **Key numbers:**
-- 25 REST API endpoints across 9 controllers, plus 1 WebSocket (STOMP) endpoint
+- 26 REST API endpoints across 9 controllers, plus 1 WebSocket (STOMP) endpoint
 - 25 frontend API functions across 9 API objects in a single Axios service layer
 - 57 frontend tests (Jest + React Testing Library) across 5 suites
-- 36 backend tests (JUnit 5 + Mockito) across 13 test files
+- 183 backend tests (JUnit 5 + Mockito, plus real-JWT integration tests on in-memory H2) across 25 test classes
 - 6 JPA entities (User, Project, Task, ProjectMember, Comment, ActivityLog), 3 enums
 - 4 task statuses: TODO / IN_PROGRESS / PENDING / DONE
-- 3 project roles: ADMIN / MANAGER / MEMBER
-- Flyway-versioned schema in production; Hibernate `ddl-auto=update` for fast local iteration
+- Project access: the owner (`Project.owner`) plus MANAGER / MEMBER members; the global `User.role` (ADMIN / MANAGER / MEMBER) is stored but never used for permissions
+- Flyway-versioned schema in production (V1–V4); Hibernate `ddl-auto=update` for fast local iteration
 - 1-command Docker Compose setup (MySQL + Spring Boot + Next.js)
 
 ---
@@ -71,7 +71,7 @@ TaskForge is a full-stack project management platform inspired by Jira and Trell
 | API Docs | Springdoc OpenAPI | 2.8.8 — Swagger UI |
 | Build | Maven (mvnw wrapper) | 3.x |
 | Container | Docker (eclipse-temurin:17) | Multi-stage build |
-| Testing | JUnit 5 + Mockito | — |
+| Testing | JUnit 5 + Mockito + H2 | integration tests run on in-memory H2 (MySQL mode) under a `test` profile — no MySQL needed |
 
 ### Frontend
 | Concern | Technology | Version |
@@ -108,7 +108,7 @@ TaskForge is a full-stack project management platform inspired by Jira and Trell
 ┌─────────────────────────────────────────────────────────────────┐
 │                  Spring Boot 3.5.3                              │
 │  JwtAuthFilter → Controller → Service → Repository (REST)       │
-│  WebSocketConfig → SimpMessagingTemplate (broadcast-only)        │
+│  WebSocketConfig + StompAuthChannelInterceptor (broadcast-only) │
 │                    Port 6060                                    │
 │           Swagger UI: /swagger-ui.html                          │
 └──────────────────────────┬──────────────────────────────────────┘
@@ -127,7 +127,7 @@ TaskForge is a full-stack project management platform inspired by Jira and Trell
 1. Axios request interceptor attaches `Authorization: Bearer <token>` from localStorage
 2. Spring's `JwtAuthFilter` validates the token on every request
 3. Controller extracts authenticated user via `@AuthenticationPrincipal`
-4. Service layer enforces authorization (owner-only, member-only, author-only, manager+)
+4. Service layer enforces authorization through one helper, `ProjectAccessService` (owner-only, owner-or-manager, member-only); a non-member gets 404 and a member lacking the right gets 403
 5. Response interceptor auto-redirects to `/login` on any 401
 6. For task create/update/delete, the controller also broadcasts a `TaskEvent` over `/topic/project/{id}/tasks` and persists an `ActivityLog` row — the live feed and the durable history are written from the same call site so they can't drift apart
 
@@ -142,7 +142,7 @@ TaskForge/
 │       ├── config/
 │       │   ├── SecurityConfig.java       Filter chain, env-configurable CORS, endpoint whitelisting
 │       │   ├── WebSocketConfig.java      STOMP endpoint (/ws) + simple broker (/topic)
-│       │   ├── DemoDataSeeder.java       Seeds a demo account/project for live-demo mode
+│       │   ├── DemoDataSeeder.java       Opt-in (app.seed-demo-data=true): demo accounts + sample data
 │       │   ├── MailConfig.java           JavaMailSender bean
 │       │   └── SwaggerConfig.java        OpenAPI metadata + JWT bearer scheme
 │       ├── controller/                   9 controllers, 25 REST endpoints
@@ -159,9 +159,11 @@ TaskForge/
 │       ├── entity/                       6 JPA entities + 3 enums (ActivityLog added)
 │       ├── exception/                    GlobalExceptionHandler + custom exceptions
 │       ├── repository/                   6 Spring Data JPA repositories
-│       ├── security/                     JwtUtil, JwtAuthFilter, CustomUserDetailsService
+│       ├── security/                     JwtUtil, JwtAuthFilter, CustomUserDetailsService,
+│       │                                  StompAuthChannelInterceptor (WebSocket security)
 │       └── service/                      AuthService, ProjectService, TaskService, CommentService,
-│                                          ProjectMemberService, DashboardService, ReminderService,
+│                                          ProjectAccessService, ProjectMemberService,
+│                                          DashboardService, ReminderService,
 │                                          AIService — flat, no more empty Impl/ stub classes
 │
 ├── backend/src/main/resources/
@@ -171,7 +173,12 @@ TaskForge/
 │   │                                      ddl-auto=validate, Flyway owns the schema
 │   └── db/migration/
 │       ├── V1__init.sql                  Baseline schema (users, projects, tasks, project_members, comments)
-│       └── V2__activity_logs.sql         activity_logs table
+│       ├── V2__activity_logs.sql         activity_logs table
+│       ├── V3__project_members_unique.sql  demote project-level ADMIN, dedupe, unique (project_id, user_id)
+│       └── V4__tasks_project_status_index.sql  index on tasks(project_id, status)
+│
+├── backend/src/test/                     25 test classes; resources/application-test.properties (H2)
+├── backend/perf/                         DEV-only: seed_tasks.sql (100K tasks), measure_task_list.py, raw results
 │
 ├── frontend/src/
 │   ├── app/                              9 routes + custom 404
@@ -229,7 +236,8 @@ Task ◄──── belongs to project ──────────── Pro
   │
   └── has many ──► Comment ◄── authored by ── User
 
-ProjectMember: User ↔ Project  (role: ADMIN | MANAGER | MEMBER)
+ProjectMember: User ↔ Project  (role: MANAGER | MEMBER; unique per user + project;
+               the owner is Project.owner, not a row here)
 
 ActivityLog: flat rows keyed by plain projectId/taskId UUID columns
              (not @ManyToOne — a deleted task's history survives the delete)
@@ -237,7 +245,7 @@ ActivityLog: flat rows keyed by plain projectId/taskId UUID columns
 
 ### Enums
 ```java
-enum Role       { ADMIN, MANAGER, MEMBER }          // used in User (global) AND ProjectMember (project-scoped)
+enum Role       { ADMIN, MANAGER, MEMBER }          // User.role (global, never used for permissions) AND ProjectMember.role (project-scoped: MANAGER or MEMBER only; ADMIN is rejected with 400)
 enum TaskStatus { TODO, IN_PROGRESS, DONE, PENDING } // all 4 stored as STRING in DB
 enum Priority   { LOW, MEDIUM, HIGH }
 ```
@@ -275,28 +283,29 @@ Deliberately flat — `projectId`/`taskId` are plain UUID columns, not JPA relat
 
 ---
 
-## 6. Backend — All 25 API Endpoints
+## 6. Backend — All 26 API Endpoints
 
 | Method | Endpoint | Auth | Authorization | Description |
 |---|---|---|---|---|
-| POST | `/api/auth/register` | Public | — | Register, returns JWT |
+| POST | `/api/auth/register` | Public | — | Register — always a MEMBER (any `role` in the body is ignored), returns JWT |
 | POST | `/api/auth/login` | Public | — | Login, returns JWT |
 | GET | `/api/projects` | Required | Any member | All visible projects (owned + member) |
 | POST | `/api/projects` | Required | Any | Create a project |
 | GET | `/api/projects/{id}` | Required | Owner or member | Project details |
 | PUT | `/api/projects/{id}` | Required | Owner only | Update project name/description |
 | DELETE | `/api/projects/{id}` | Required | Owner only | Delete project + cascade |
-| GET | `/api/tasks/project/{id}` | Required | Member | Tasks for a project (optional `?status=`) |
+| GET | `/api/tasks/project/{id}` | Required | Owner or member | Tasks for a project (optional `?status=`; unknown value → 400) |
 | GET | `/api/tasks` | Required | Any | My assigned tasks |
-| POST | `/api/tasks` | Required | Member | Create a task → broadcasts + logs activity |
-| PUT | `/api/tasks/{id}` | Required | Owner or Manager | Update task → broadcasts + logs activity |
-| DELETE | `/api/tasks/{id}` | Required | Owner or Manager | Delete task → broadcasts + logs activity |
-| GET | `/api/comments/task/{id}` | Required | Member | Comments on a task (newest first) |
-| POST | `/api/comments/add` | Required | Member | Add a comment |
-| DELETE | `/api/comments/{id}` | Required | Comment author | Delete own comment |
-| POST | `/api/project-members/invite` | Required | Owner only | Invite member by email |
+| POST | `/api/tasks` | Required | Owner or member | Create a task (assignee must be in the project) → broadcasts + logs activity |
+| PUT | `/api/tasks/{id}` | Required | Owner or member | Update task (assignee must be in the project) → broadcasts + logs activity |
+| DELETE | `/api/tasks/{id}` | Required | Owner or Manager | Delete task (a plain member gets 403) → broadcasts + logs activity |
+| GET | `/api/comments/task/{id}` | Required | Owner or member | Comments on a task (newest first) |
+| POST | `/api/comments/add` | Required | Owner or member | Add a comment |
+| DELETE | `/api/comments/{id}` | Required | Comment author (must still be in the project) | Delete own comment |
+| POST | `/api/project-members/invite` | Required | Owner only | Invite by email as MANAGER or MEMBER (ADMIN → 400; already a member or the owner → 409) |
 | GET | `/api/project-members/{id}` | Required | Owner or member | Project members list |
-| GET | `/api/dashboard/{projectId}` | Required | Member | Project stats |
+| DELETE | `/api/project-members/{projectId}/{userId}` | Required | Owner only | Remove a member (204) |
+| GET | `/api/dashboard/{projectId}` | Required | Owner or member | Project stats |
 | GET | `/api/dashboard/my-dashboard` | Required | Any | Personal task stats |
 | GET | `/api/users/me` | Required | Self | Current profile |
 | PUT | `/api/users/me` | Required | Self | Update own name |
@@ -305,7 +314,9 @@ Deliberately flat — `projectId`/`taskId` are plain UUID columns, not JPA relat
 | GET | `/api/ai/project-summary/{projectId}` | Required | Owner or member | Plain-English AI project status summary |
 | GET | `/api/activity/{projectId}` | Required | Owner or member | Last 50 activity-log events, newest first |
 
-Plus **1 WebSocket (STOMP) endpoint**: `/ws`, broadcasting to `/topic/project/{projectId}/tasks` — see [§14](#14-real-time-collaboration-websocketstomp).
+Plus **1 WebSocket (STOMP) endpoint**: `/ws`, broadcasting to `/topic/project/{projectId}/tasks` (JWT required on CONNECT, owner/members only on SUBSCRIBE) — see [§14](#14-real-time-collaboration-websocketstomp).
+
+**Access rule for every project-scoped endpoint** (projects, tasks, comments, members, dashboard, activity, AI summary): someone who is neither the owner nor a member gets **404** with exactly the same body as a project, task or comment that does not exist (`"Not found"`), so ids cannot be probed for existence. A member who lacks the right for the action gets **403** (deleting a task needs owner or manager; updating/deleting a project and managing members need the owner). Endpoints that only take a task or comment id load it, resolve its project, then check. See [§8](#8-backend--security--jwt).
 
 **Error response shape (all errors):**
 ```json
@@ -333,29 +344,44 @@ List<ActivityLog> findTop50ByProjectIdOrderByCreatedAtDesc(UUID projectId);
 
 ## 7. Backend — Services & Business Logic
 
+### `ProjectAccessService` (new)
+The single place that decides who may touch a project; every service below calls it first (service layer, not controllers, so REST and the WebSocket interceptor share one rule).
+- `requireMember(projectId, email)`: owner or any member, else 404
+- `requireManagerOrOwner(projectId, email)`: owner or a MANAGER member; a plain member gets 403, a non-member 404
+- `requireOwner(projectId, email)`: owner only; a member gets 403, a non-member 404
+- `notFound()`: the one shared 404 (`"Not found"`), also used by task/comment lookups so a missing id and someone else's id are indistinguishable
+
 ### `AuthService`
-- `register()`: existsByEmail check (409) → BCrypt encode → save User with role MEMBER → generate JWT
+- `register()`: existsByEmail check (409) → BCrypt encode → save User with role MEMBER (hardcoded — `RegisterRequest` has no role field) → generate JWT
 - `login()`: findByEmail (401 if missing) → BCrypt.matches (401 if wrong) → generate JWT
 
 ### `ProjectService`
 - `getAllProjects()`: calls `findAllProjectsVisibleToUser(userId)` — DISTINCT JPQL covers owned + member
-- `getProjectById()`: owner-or-member check — reused as-is by `AIController` and `ActivityController` for their own project-scoped authorization, so a new project-scoped feature never has to re-derive the rule
-- `updateProject()`: owner-only check → update name/description → return DTO
-- `deleteProject()`: owner-only check → JPA cascade handles tasks, members, comments
+- `getProjectById()`: `requireMember` (non-member 404) — still reused as-is by `AIController` and `ActivityController`, so they inherited the same rule
+- `updateProject()`: `requireOwner` (member 403, non-member 404) → update name/description → return DTO
+- `deleteProject()`: `requireOwner` → JPA cascade handles tasks, members, comments
 
 ### `TaskService`
-- `createTask()`: loads project → optionally loads assignee by email → saves Task
-- `updateTask()` / `deleteTask()`: allows project owner OR ProjectMember with role MANAGER or ADMIN
+- `createTask()`: `requireMember` → optional assignee must be the owner or a member (400 otherwise) → saves Task
+- `getTasksForProject()`: `requireMember`; `?status=` is parsed into the `TaskStatus` enum (unknown → 400). Before this fix the filter always failed with a 500 because the repository compared a String to an enum column
+- `updateTask()`: loads the task, resolves its project, `requireMember`; assignee must be in the project
+- `deleteTask()`: `requireManagerOrOwner` (plain member 403). A missing task and a task in someone else's project return the identical 404
 - `deleteTask()` returns the deleted `Task` (not `void`) so the controller has something to broadcast/log after the row is gone — safe because the in-memory entity still has its fields populated post-delete
 - `getMyTasks()`: `findTasksAssignedToUser(userEmail)`
 
 ### `CommentService`
-- `addComment()`: maps request text → `comment.setContent(text)`
-- `deleteComment()`: checks `comment.getAuthor().getEmail().equals(userEmail)` → 403 if not author
+- `addComment()`: task → its project → `requireMember`, then maps request text → `comment.setContent(text)`
+- `getCommentsForTask()`: `requireMember` via the task's project
+- `deleteComment()`: `requireMember` first (a member removed from the project gets 404), then author-only (403 for another member)
 
 ### `DashboardService`
-- `getProjectDashboard()`: groups tasks by status + by assignee email, counts overdue (dueDate < today && status != DONE)
+- `getProjectDashboard()`: `requireMember` (non-member 404); groups tasks by status + by assignee email, counts overdue (dueDate < today && status != DONE); `totalMembers` = `project_members` rows + 1 for the owner
 - `getUserDashboard()`: same computation scoped to `findTasksAssignedToUser(email)`
+
+### `ProjectMemberService`
+- `inviteMember()`: `requireOwner` → role must be MANAGER or MEMBER (ADMIN → 400) → user must exist (404) → already a member or the owner → 409 → save
+- `removeMember()` (new): `requireOwner` → the user must be a member of that project (404) → delete the membership
+- `getMembers()`: `requireMember`
 
 ### `ReminderService`
 ```java
@@ -379,7 +405,7 @@ Finds tasks due in next 24h, not DONE → sends email to assignee via JavaMailSe
 - **Subject:** `user.getEmail()`
 - **Claims:** `role`, `userId`
 - **Expiry:** configurable via `JWT_EXPIRATION` (default 86400000ms = 24h)
-- **Key:** `Keys.hmacShaKeyFor(Decoders.BASE64.decode(jwtSecret))`
+- **Key:** `Keys.hmacShaKeyFor(secretKey.getBytes())` — the secret is used as raw text, so it must be at least 32 characters
 
 ### JWT payload
 ```json
@@ -400,12 +426,29 @@ Request arrives
 - CSRF disabled (stateless)
 - CORS: **now environment-configurable** via `CORS_ALLOWED_ORIGINS` (comma-separated), defaults to `http://localhost:3000` for local dev — no longer hardcoded
 - Session: `STATELESS` (no server-side sessions)
-- Permit all: `/api/auth/**`, `/swagger-ui/**`, `/v3/api-docs/**`, `/error`, `/actuator/health`, `/ws/**` (the STOMP handshake is a plain HTTP upgrade request, so it needs the same public-endpoint treatment)
+- Permit all: `/api/auth/**`, `/swagger-ui/**`, `/v3/api-docs/**`, `/error`, `/actuator/health`, `/ws/**` (a browser cannot send an `Authorization` header on the WebSocket handshake, so the socket is authenticated at the STOMP level instead — see below)
 - All other requests: `authenticated()`
 
 ### Per-profile secrets
 - **`dev`**: `JWT_SECRET` falls back to a clearly-labeled dev-only default so `mvnw spring-boot:run` works out of the box
 - **`prod`**: no fallback at all — `JWT_SECRET`, DB credentials, and `SPRING_DATASOURCE_URL` are all required from the environment; the app fails to start rather than silently run with an insecure default
+
+- **`test`** (integration tests only): in-memory H2, a test-only `jwt.secret`, Flyway off, seeder off
+
+### Project authorization (`ProjectAccessService`)
+- The owner is `Project.owner`; `project_members` holds MANAGER and MEMBER only (unique per user + project), and ADMIN is rejected as a project role
+- Three checks: `requireMember`, `requireManagerOrOwner`, `requireOwner` — called from the service layer for every project, task and comment operation
+- **Non-members get 404** (identical to a missing id), **members without the right get 403**
+- Registration never accepts a role: everyone starts as MEMBER, and the global `User.role` is put in the token's authorities but no permission decision uses it
+
+### WebSocket security (`StompAuthChannelInterceptor`)
+- **CONNECT** must carry `Authorization: Bearer <jwt>` in the STOMP headers; the user is remembered for the session
+- **SUBSCRIBE** is only allowed to `/topic/project/{uuid}/tasks`, and only for the owner or a member of that project
+- **SEND to `/topic/**`** is rejected — otherwise any client could forge "task deleted" events for everyone else
+- A rejected frame produces a STOMP `ERROR` frame
+
+### Opt-in demo data
+`DemoDataSeeder` (three accounts with a published password + sample data) only exists when `app.seed-demo-data=true`. Default `false`; `docker-compose.yml` turns it on for the live demo; tests never enable it. Do not enable it on a real deployment.
 
 ### Exception Handling (`@RestControllerAdvice`)
 | Exception | HTTP Status |
@@ -495,7 +538,7 @@ Clears localStorage and hard-redirects to `/login` on any 401.
 ```js
 const WS_URL = API_BASE_URL.replace(/^http/, 'ws').replace(/\/api\/?$/, '') + '/ws';
 ```
-Plain STOMP over native WebSocket (`@stomp/stompjs`, no SockJS). Subscribes to `/topic/project/{projectId}/tasks` for as long as the board is mounted; `client.deactivate()` on unmount.
+Plain STOMP over native WebSocket (`@stomp/stompjs`, no SockJS). Subscribes to `/topic/project/{projectId}/tasks` for as long as the board is mounted; `client.deactivate()` on unmount. It sends the stored JWT as STOMP `connectHeaders: { Authorization: 'Bearer <token>' }` (the server rejects a CONNECT without a valid token), and when there is no token (logged out) it does not open a socket at all.
 
 ---
 
@@ -583,7 +626,9 @@ Unchanged — `Promise.all([getAll(), getUserDashboard(), getMyTasks()])`.
 
 ## 14. Real-Time Collaboration (WebSocket/STOMP)
 
-**Why broadcast-only, no per-message auth:** the actual mutation always goes through the existing authenticated REST endpoint first — WebSocket is a notification channel, not a write path. The event payload (`TaskEvent`) deliberately carries no task content, just `type`, `taskId`, `taskTitle`, `projectId`, `actorName`, `actorEmail`. The topic name is scoped by project id, so only a client that already legitimately loaded that project over the real API has any reason to subscribe to it.
+**Why broadcast-only:** the actual mutation always goes through the existing authenticated REST endpoint first — WebSocket is a notification channel, not a write path. The event payload (`TaskEvent`) deliberately carries no task content, just `type`, `taskId`, `taskTitle`, `projectId`, `actorName`, `actorEmail`.
+
+**Why the socket is authenticated anyway:** the topic name alone is not a secret, so `StompAuthChannelInterceptor` checks every client frame (JWT on CONNECT, member-only SUBSCRIBE, no client publishing to `/topic`). Earlier versions left the socket open, which let anyone subscribe to any project's events and publish forged ones.
 
 **Backend (`WebSocketConfig` + `TaskController`):**
 ```java
@@ -599,9 +644,15 @@ private void broadcast(String type, Task task, String actorEmail) {
 }
 ```
 
-**Frontend (`useProjectSocket` hook):** subscribes on mount, exposes a `connected` boolean that drives a pulsing "● Live" badge, calls back with every event (including the viewer's own — the caller decides whether to skip those).
+**Security (`StompAuthChannelInterceptor`, on the inbound channel):**
+- `CONNECT` without a valid `Authorization: Bearer <jwt>` STOMP header → `ERROR`
+- `SUBSCRIBE` to anything other than `/topic/project/{uuid}/tasks` (wildcards, nested paths, other topics) → `ERROR`; to a project the user is not in → `ERROR`
+- `SEND` to `/topic/**` → `ERROR`
+- `/ws` stays `permitAll` at the HTTP level, because a browser cannot set headers on the WebSocket handshake
 
-**Verification note:** the delivery pipeline was verified with a hand-rolled raw STOMP client (manual `CONNECT` / `SUBSCRIBE` frames over a plain `WebSocket`) against the live dev server, confirming the exact expected `MESSAGE` frame arrives on task creation — independent of any frontend code.
+**Frontend (`useProjectSocket` hook):** sends the JWT in the STOMP `connectHeaders` (and does not connect at all when logged out), subscribes on mount, exposes a `connected` boolean that drives a pulsing "● Live" badge, calls back with every event (including the viewer's own — the caller decides whether to skip those).
+
+**Verification notes:** the delivery pipeline was verified with a hand-rolled raw STOMP client (manual `CONNECT` / `SUBSCRIBE` frames over a plain `WebSocket`) against the live dev server, independent of any frontend code. After the security work it was verified again against the full Docker Compose stack (`prod` profile): tokenless CONNECT, garbage token, non-member SUBSCRIBE and a forged client publish are all rejected with `ERROR` frames; and in a real (headless Chrome) browser a logged-in member's board showed a task created by the owner without a reload, while a logged-out tab was redirected to `/login`, opened no socket and received nothing. The automated tests are 14 interceptor unit tests plus 3 real-WebSocket integration tests.
 
 ---
 
@@ -644,20 +695,30 @@ cd frontend && npm test
 npm run test:coverage
 ```
 
-### Backend — 36 tests, 13 test files
-**Controller tests (integration):** `@SpringBootTest(webEnvironment=RANDOM_PORT)` + `TestRestTemplate`.
-**Service tests (unit):** `@ExtendWith(MockitoExtension.class)` with mocked repositories.
+### Backend — 183 tests, 25 test classes
+No database needed: integration tests run on in-memory H2 (MySQL mode) under the `test` profile (`application-test.properties`, a fresh DB per Spring context, Flyway off, seeder off).
 
-| File | Scenarios |
-|---|---|
-| `AuthServiceTest` | Register success, 409 conflict, login success, bad password 401 |
-| `ProjectServiceTest` | Create, get all, delete by owner, delete by non-owner 403 |
-| `TaskServiceTest` | Create with assignee, get by project, update by MANAGER, update by non-manager 403, delete-returns-Task |
-| `CommentServiceTest` | Add comment, get by task, delete by author, delete by non-author 403 |
-| `ProjectMemberServiceTest` | Invite success, non-owner 403, duplicate 409, user not found 404 |
-| `DashboardServiceTest` | Project dashboard stats, personal dashboard stats |
+**Integration tests:** `@SpringBootTest(webEnvironment=RANDOM_PORT)` + `TestRestTemplate`, using an `ApiTestClient` helper that registers users through the real API and sends their real JWTs, so the full security chain is exercised.
+**Unit tests:** `@ExtendWith(MockitoExtension.class)` with mocked repositories and a mocked `ProjectAccessService`.
 
-> No dedicated `AIServiceTest` or `ActivityController` test yet either — same gap as the frontend, both features were verified live against a running server rather than with an automated test.
+| Test class | Tests | Scenarios |
+|---|---|---|
+| `ProjectAccessServiceTest` | 15 | `requireMember` / `requireManagerOrOwner` / `requireOwner` for owner, manager, member, non-member, unknown project (404 vs 403) |
+| `ProjectAuthorizationIntegrationTest` | 11 | GET/PUT/DELETE project: owner, member, non-member (404), unknown id returns the identical response |
+| `TaskAuthorizationIntegrationTest` | 23 | create / list / update / delete across owner, manager, member, stranger; assignee must be in the project; unknown vs foreign id look identical |
+| `TaskListFilterIntegrationTest` | 3 | `?status=` returns only that status; unknown status → 400 (regression for the enum bug) |
+| `CommentAuthorizationIntegrationTest` | 14 | add / list / delete; author-only delete; removed member loses access |
+| `ProjectMemberAuthorizationIntegrationTest` | 13 | invite / remove / list: owner, member (403), non-member (404), ADMIN → 400, duplicates and owner → 409 |
+| `ProjectReadEndpointsAuthorizationIntegrationTest` | 12 | dashboard, activity feed, AI summary; dashboard `totalMembers` = members + owner |
+| `ProjectTopicSubscriptionIntegrationTest` | 3 | real WebSocket: member receives live events, non-member SUBSCRIBE rejected, tokenless CONNECT rejected |
+| `StompAuthChannelInterceptorTest` | 14 | CONNECT token cases, SUBSCRIBE member / non-member / wildcard / nested, client SEND to `/topic` |
+| `AuthControllerIntegrationTest` + `AuthServiceTest` | 3 + 4 | register / login; registering with `"role":"ADMIN"` is saved as MEMBER |
+| `DemoDataSeederDisabledTest` / `DemoDataSeederEnabledTest` | 2 + 1 | seeder bean absent unless `app.seed-demo-data=true` |
+| `TaskServiceTest` | 19 | access delegation, assignee rule, status parsing, delete needs manager/owner, unknown task → neutral 404 |
+| `CommentServiceTest` / `ProjectServiceTest` / `ProjectMemberServiceTest` / `DashboardServiceTest` | 10 / 9 / 10 / 3 | access-check failures propagate and nothing is saved; invite / remove rules; member count |
+| Unauthenticated 401 checks + context + profile guard | 14 | `Comment/Dashboard/Project/ProjectMember/TaskControllerIntegrationTest`, `ProjectManagementBackendApplicationTests`, `TestProfileSmokeTest` (guards that tests never touch a real MySQL) |
+
+> Flyway migrations `V3` and `V4` are MySQL SQL, so the H2 tests do not run them. They were verified by Flyway applying `V1`–`V4` to an empty MySQL 8 in the full Docker Compose run (all `success=1`, Hibernate `ddl-auto=validate` passed). There is still no dedicated `AIService` unit test; access to the activity feed and the AI summary endpoint is covered by the integration tests.
 
 ```bash
 cd backend && ./mvnw test
@@ -671,11 +732,14 @@ cd backend && ./mvnw test
 ```yaml
 db:       MySQL 8 — port 3306 — Volume: mysql_data — Healthcheck: mysqladmin ping/10s
 backend:  Spring Boot — port 6060 — depends_on: db (condition: service_healthy)
-          SPRING_PROFILES_ACTIVE=prod, CORS_ALLOWED_ORIGINS, OPENAI_API_KEY passthrough
+          SPRING_PROFILES_ACTIVE=prod, CORS_ALLOWED_ORIGINS, OPENAI_API_KEY passthrough,
+          APP_SEED_DEMO_DATA (default true here, so the demo logins work)
 frontend: Next.js — port 3000 — depends_on: backend
 ```
 
 **Fixed bug:** the backend service previously never set `SPRING_PROFILES_ACTIVE`, so it silently defaulted to `dev` inside the container and ignored `SPRING_DATASOURCE_URL` (which points at `localhost:3306`, unreachable inside a container). Now explicit.
+
+**Second fixed bug:** `frontend/Dockerfile` copies `/app/public` into the final image, but the repo had no `frontend/public`, so `docker compose build` failed (`"/app/public": not found`). An empty tracked `frontend/public/.gitkeep` fixes it. After that, the full stack was verified end to end: all three containers healthy, Flyway applied `V1`–`V4` to an empty MySQL, and the allowed/rejected API calls and the live board behaved as described in §8 and §14.
 
 **Access points:**
 - Frontend: `http://localhost:3000`
@@ -692,6 +756,7 @@ frontend: Next.js — port 3000 — depends_on: backend
 | `JWT_EXPIRATION` | No | default `86400000` (24h) |
 | `CORS_ALLOWED_ORIGINS` | recommended | comma-separated, now actually configurable (was hardcoded) |
 | `OPENAI_API_KEY` | No | leave blank to disable AI features entirely |
+| `APP_SEED_DEMO_DATA` | No | `true` creates the three demo accounts (known password) and sample data. App default `false`; `docker-compose.yml` sets `true`. Never enable on a real deployment |
 | `MAIL_USERNAME` / `MAIL_PASSWORD` | No | needed for reminder emails |
 | `NEXT_PUBLIC_API_URL` | recommended | now actually read by the frontend (was previously ignored) |
 
@@ -703,7 +768,7 @@ frontend: Next.js — port 3000 — depends_on: backend
 
 **Stateless JWT auth** — no server-side sessions; 24h expiry; auto-redirect on 401.
 
-**Broadcast-only WebSocket, no per-message auth** — the write path is always the authenticated REST endpoint; the socket is a "something changed, go refetch" notification, deliberately carrying no task content, scoped by project id in the topic name.
+**Broadcast-only, authenticated WebSocket** — the write path is always the authenticated REST endpoint; the socket is a "something changed, go refetch" notification carrying no task content. It is also secured: JWT on CONNECT (in the STOMP frame, because browsers cannot set handshake headers), member-only SUBSCRIBE per project topic, and no client publishing to `/topic`.
 
 **One call site for live + durable history** — `TaskController#broadcast` pushes the WebSocket event *and* writes the `ActivityLog` row, so the ephemeral and persisted views of "what happened" can never drift apart.
 
@@ -713,7 +778,27 @@ frontend: Next.js — port 3000 — depends_on: backend
 
 **Fail-fast prod config** — no insecure fallbacks for `JWT_SECRET` or DB credentials in the prod profile; the app refuses to start rather than run with a default secret.
 
-**Role-based authorization at service layer** — not just controllers, so a new controller reusing an existing service inherits the rule automatically (see `AIController`/`ActivityController` reusing `ProjectService.getProjectById`'s owner-or-member check).
+**One service-layer access helper** — `ProjectAccessService` (`requireMember` / `requireManagerOrOwner` / `requireOwner`) is called for every project, task and comment operation, so a new controller reusing a service inherits the rule (`AIController`/`ActivityController` reuse `ProjectService.getProjectById`), and the WebSocket interceptor uses the same check. Owner = `Project.owner`; `project_members` holds MANAGER/MEMBER only.
+
+**404 for non-members, 403 for members without the right** — a stranger gets the exact same response as for an id that does not exist, so ids can't be probed. Trade-off: a user can't tell "no access" from "gone".
+
+**Opt-in demo seeder** — demo accounts with a published password only exist when `app.seed-demo-data=true` (off by default, on in Compose, never in tests).
+
+**Tests exercise the real security chain** — integration tests register users through the API and send real JWTs on in-memory H2, so owner / member / non-member behaviour is tested end to end, not just mocked.
+
+### Measured: the `tasks(project_id, status)` index (`V4`)
+The board loads `GET /api/tasks/project/{id}` (optionally `?status=`). Hibernate runs `select ... from tasks t left join projects p on p.id = t.project_id where p.id = ? [and t.status = ?]` — no `ORDER BY`, no paging. `tasks.project_id` already had a foreign-key index, so the question was whether a composite index adds anything.
+
+**Method:** MySQL 8.0.46 in Docker on an Intel Core Ultra 7 155H (15.6 GB RAM, Windows 11, Docker Desktop/WSL2), default 128 MB buffer pool, warm cache. Data (`backend/perf/seed_tasks.sql`): 100,000 tasks in 1,000 projects, one project with 25,000 tasks and the rest about 75 each; statuses 40% TODO / 25% IN_PROGRESS / 10% PENDING / 25% DONE. `measure_task_list.py` runs 3 warm-ups then 15 timed runs per query, reading rows examined and server time from `performance_schema`, plus `EXPLAIN` and `EXPLAIN ANALYZE` (median of 7). The experiment was run twice (before, after, index dropped, before, after); values below are first / second round.
+
+| Query | Rows examined, before → after | Server time (median of 15), before → after |
+|---|---|---|
+| big project, all tasks (25,000 returned) | 25,000 → 25,000 | 49.2 / 45.2 → 49.4 / 49.6 ms |
+| big project, `status=DONE` (6,250 returned) | 25,000 → 6,250 | 33.6 / 33.3 → 13.4 / 12.2 ms |
+| small project (75 tasks), all tasks | 75 → 75 | 0.43 / 0.45 → 0.43 / 0.35 ms |
+| small project, `status=DONE` (16 returned) | 75 → 16 | 0.39 / 0.36 → 0.27 / 0.26 ms |
+
+**Result:** the index helps only the status-filtered list of a large project (4× fewer rows examined, about 2.5× faster). It does **not** help the unfiltered list (the old foreign-key index is still chosen and every examined row is returned anyway), and for normal-sized projects the gain is about 0.1 ms. The old FK index is now redundant and was left in place. Raw output: `backend/perf/results-*.txt`.
 
 ---
 
@@ -728,6 +813,13 @@ frontend: Next.js — port 3000 — depends_on: backend
 - ~~`baseURL` hardcoded, `NEXT_PUBLIC_API_URL` ignored~~ — both fixed
 - ~~No real-time updates, board doesn't sync between users~~ — WebSocket/STOMP added
 - ~~No activity/audit history~~ — persisted ActivityLog + Activity tab added
+- ~~Any logged-in user could read or create tasks (and comment) in any project by guessing its UUID~~ — `ProjectAccessService` now guards every project, task and comment operation; non-members get 404
+- ~~Registration accepted a client-supplied role (anyone could register as ADMIN)~~ — role removed from the request; everyone is a MEMBER
+- ~~Demo seeder ran in every profile, including prod~~ — opt-in via `app.seed-demo-data`
+- ~~WebSocket was unauthenticated: anyone could subscribe to any project's events or publish forged ones~~ — JWT on CONNECT, member-only SUBSCRIBE, client publishing to `/topic` blocked
+- ~~`GET /api/tasks/project/{id}?status=…` always returned 500~~ — repository now compares the enum
+- ~~Integration tests needed a MySQL on localhost and only checked for 401~~ — run on in-memory H2 with real-JWT authorization tests
+- ~~`docker compose build` failed on a missing `frontend/public`~~ — added
 
 ### Still open
 | Priority | Issue |
@@ -735,10 +827,14 @@ frontend: Next.js — port 3000 — depends_on: backend
 | 🟠 | No rate limiting on `/api/auth/**` — open to brute-force |
 | 🟠 | JWT in localStorage — XSS risk, should be httpOnly cookie |
 | 🟡 | `CommentController` returns raw entity (not DTO) — exposes internal shape |
-| 🟡 | New features (AI, command palette, WebSocket hook, activity feed) lack dedicated automated tests — verified live, not in CI |
+| 🟠 | Removing a member does not unassign their tasks: they still show in that person's "My tasks" / personal dashboard, and updating such a task while re-sending the same assignee fails with 400 until it is reassigned |
+| 🟡 | JWT cannot be revoked server-side (logout only deletes it in the browser); `JwtAuthFilter` still has duplicated and dead code |
+| 🟡 | `docker-compose.yml` has a fallback JWT secret and default DB passwords, and with the seeder on the demo accounts have a known password — demo only |
+| 🟡 | `AIService`, the command palette, the WebSocket hook and the activity feed UI lack dedicated unit/frontend tests (backend access rules for activity and the AI summary, and the STOMP security, are covered) |
 | 🟡 | `window.confirm()` for delete — should be a styled dialog |
 | 🟢 | No pagination — all data loaded at once; activity log caps at last 50 with no "load more" |
-| 🟢 | WebSocket has no per-message auth (deliberate trade-off, see §14 — worth re-examining if task content is ever put on the socket) |
+| 🟢 | The STOMP broker is in-memory (one backend instance only); with an expired or invalid token the server answers with an `ERROR` frame and the browser client retries every 4 s until the REST client logs the user out |
+| 🟢 | The project task list has no paging or sorting; migrations `V3`/`V4` are not run by the H2 tests (verified against real MySQL by hand); the old FK index on `tasks.project_id` is now redundant; `project_members.role` still allows `ADMIN` in the column (never written); the frontend has no "remove member" button yet (endpoint exists) |
 | 🟢 | No TypeScript or PropTypes — all components untyped |
 | 🟢 | No CI pipeline configured on the repo yet — verification is local (`lint` + `jest` + `mvnw test` + `npm run build`) before every commit, not automated on push |
 
@@ -752,6 +848,8 @@ git clone https://github.com/harshcode1/TaskForge.git
 cd TaskForge
 cp .env.example .env
 # Edit .env: set JWT_SECRET to a strong random string (min 32 chars)
+# Compose sets APP_SEED_DEMO_DATA=true, so the demo logins on the landing page work.
+# Set APP_SEED_DEMO_DATA=false in .env for anything that is not a demo.
 docker-compose up --build
 ```
 
@@ -770,7 +868,10 @@ export DB_PASSWORD=your_password
 export JWT_SECRET=your-secret-key-minimum-32-characters
 # Optional — leave unset to run without AI features:
 export OPENAI_API_KEY=sk-...
+# Optional — demo accounts + sample data (off by default):
+export APP_SEED_DEMO_DATA=true
 ./mvnw spring-boot:run
+# Tests need no database (in-memory H2):  ./mvnw test
 # API at http://localhost:6060 · Swagger at http://localhost:6060/swagger-ui.html
 # WebSocket endpoint at ws://localhost:6060/ws
 ```
@@ -807,7 +908,7 @@ A full-stack project management platform (Jira/Trello-inspired) with a Spring Bo
 - AI-assisted task workflow: OpenAI-backed task description generation and plain-English project status summaries, with full graceful degradation when unconfigured
 - Global Cmd+K command palette for navigation and search across projects and tasks
 - Persisted activity feed / audit log per project, sourced from the same event pipeline as the live broadcast
-- Project management: create projects, invite members with role-based access (Admin / Manager / Member)
+- Project management: create projects (the creator is the owner), invite and remove members as Manager or Member
 - Task management: title, description, priority, 4-state status, due date, assignee
 - Task comments with add and author-only delete
 - Personal "My Tasks" page with overdue detection and status filter tabs
@@ -816,24 +917,26 @@ A full-stack project management platform (Jira/Trello-inspired) with a Spring Bo
 - Dark-first design system with light/dark/system theme support
 
 **Technical highlights:**
-- Designed and shipped a live collaboration feature end-to-end: Spring WebSocket/STOMP broadcast, a deliberately thin/broadcast-only event payload (no sensitive data on the socket, no per-message auth needed since mutations always go through authenticated REST first), and a frontend STOMP hook — verified with a hand-rolled raw protocol client against the live server, independent of the frontend
+- Designed and shipped a live collaboration feature end-to-end: Spring WebSocket/STOMP broadcast, a deliberately thin broadcast-only event payload, a STOMP `ChannelInterceptor` securing the socket (JWT on CONNECT, member-only project topics, client publishing blocked), and a frontend STOMP hook — verified with a raw protocol client and in a real browser against the full Docker Compose stack
 - Built a graceful-degradation pattern for an optional AI integration: a status endpoint the frontend checks once to hide affordances entirely rather than show a button that always fails, verified across all three real states (disabled / failing / working)
 - Diagnosed and fixed a real, previously-silent production deployment bug (missing `SPRING_PROFILES_ACTIVE` in Docker Compose causing the backend to ignore its configured datasource)
 - Migrated schema ownership from Hibernate auto-DDL to versioned Flyway migrations in production, keeping fast Hibernate `ddl-auto=update` iteration in dev — fail-fast startup in prod if secrets or DB config are missing, with zero insecure fallbacks
 - Stateless JWT auth: HS256 token generation, `OncePerRequestFilter` validation, auto-redirect on 401, localStorage rehydration on refresh
-- Role-based authorization enforced at the service layer and reused across controllers (a new AI/Activity endpoint inherits the same owner-or-member check as every existing project-scoped endpoint, with no duplicated logic)
+- Found and fixed broken access control (any logged-in user could read, create and comment on any project's tasks by guessing a UUID): one service-layer `ProjectAccessService` (owner / manager / member checks) now guards every project, task and comment operation and the WebSocket; non-members get the same 404 as a missing id, so ids can't be probed
+- Closed related holes found along the way: ADMIN self-registration, the demo-account seeder running in production, forgeable WebSocket events, and a status filter that always returned 500
+- Measured, not assumed, a composite `tasks(project_id, status)` index on 100,000 seeded tasks (MySQL 8, `EXPLAIN ANALYZE`, medians of 15 runs): 4× fewer rows examined and about 2.5× faster on status-filtered lists of a 25,000-task project, and no gain on unfiltered lists — reported as such
 - `Promise.all()` for parallel API calls — eliminated N+1 sequential fetches on the dashboard and project detail page
 - JPQL custom query for project visibility; cascade delete via JPA `orphanRemoval = true`
 - Multi-stage Docker builds (JDK→JRE backend, Next.js standalone frontend); Compose with MySQL healthcheck and profile-aware backend startup
-- 57 frontend tests (Jest + RTL) + 36 backend tests (JUnit 5 + Mockito) across 13 files — interceptors, field mapping, authorization, drag-drop columns, delete-returns-entity semantics
+- 57 frontend tests (Jest + RTL) + 183 backend tests across 25 classes (JUnit 5 + Mockito, plus real-JWT integration tests on in-memory H2 covering owner / member / non-member for every project, task and comment endpoint, and a real-WebSocket test)
 
 **Numbers to use in resume bullets:**
-- 25 REST API endpoints across 9 controllers, plus 1 WebSocket (STOMP) endpoint
+- 26 REST API endpoints across 9 controllers, plus 1 WebSocket (STOMP) endpoint
 - 25 frontend API functions across 9 API modules
-- 57 frontend tests across 5 suites; 36 backend tests across 13 files
-- 6 JPA entities, 4 task statuses, 3 project roles
+- 57 frontend tests across 5 suites; 183 backend tests across 25 classes
+- 6 JPA entities, 4 task statuses, 2 project member roles (Manager / Member) plus the project owner
 - 1-command Docker Compose setup (3 containers: MySQL + Spring Boot + Next.js)
 
 ---
 
-*Last updated: September 2026 — production-hardening pass + real-time collaboration, AI assistant, command palette, and activity feed.*
+*Last updated: November 2026 — authorization hardening (project access control, WebSocket security, registration, seeder), real-JWT test suite on H2, measured task-list index, and full Docker Compose verification. Earlier: production-hardening pass + real-time collaboration, AI assistant, command palette, and activity feed.*
