@@ -144,7 +144,7 @@ TaskForge/
 │       │   ├── DemoDataSeeder.java       Opt-in (app.seed-demo-data=true): demo accounts + sample data
 │       │   ├── MailConfig.java           JavaMailSender bean
 │       │   └── SwaggerConfig.java        OpenAPI metadata + JWT bearer scheme
-│       ├── controller/                   9 controllers, 25 REST endpoints
+│       ├── controller/                   9 controllers, 26 REST endpoints
 │       │   ├── AuthController.java        /api/auth/*
 │       │   ├── ProjectController.java     /api/projects/*
 │       │   ├── TaskController.java        /api/tasks/* (+ WebSocket broadcast + activity log write)
