@@ -28,7 +28,6 @@
 19. [Key Engineering Decisions](#19-key-engineering-decisions)
 20. [Known Issues](#20-known-issues)
 21. [How to Run Locally](#21-how-to-run-locally)
-22. [AI Resume Reference Block](#22-ai-resume-reference-block)
 
 ---
 
@@ -883,60 +882,3 @@ npm install
 npm run dev
 # App at http://localhost:3000
 ```
-
----
-
-## 22. AI Resume Reference Block
-
-> Copy and paste the entire block below when asking any AI to write or update the TaskForge entry in your resume, LinkedIn, or portfolio.
-
----
-
-**Project:** TaskForge
-**GitHub:** https://github.com/harshcode1/TaskForge
-**Type:** Full-stack web application — monorepo
-
-**One-line description:**
-A full-stack project management platform (Jira/Trello-inspired) with a Spring Boot + WebSocket API, a Next.js frontend, JWT auth, live multi-user collaboration, an AI-assisted task workflow, a global command palette, a persisted activity/audit log, drag-and-drop Kanban, role-based access control, and Docker Compose deployment.
-
-**Tech stack:**
-- **Backend:** Java 17, Spring Boot 3.5.3, Spring Security 6, Spring WebSocket/STOMP, Spring Data JPA, Hibernate, MySQL 8, Flyway, JJWT (HS256), BCrypt, Spring Mail, OpenAI API integration via Spring `RestClient`, Springdoc OpenAPI (Swagger), JUnit 5, Mockito, Maven, Docker
-- **Frontend:** Next.js 14 (App Router), React 18, TailwindCSS 3.4, Axios, @stomp/stompjs, cmdk, shadcn/ui, Radix UI, @dnd-kit, Recharts, next-themes, Jest 29, React Testing Library
-
-**Core features:**
-- Real-time collaborative Kanban board: WebSocket/STOMP broadcast on task changes, live presence indicator, teammate-action toasts, automatic board refresh
-- AI-assisted task workflow: OpenAI-backed task description generation and plain-English project status summaries, with full graceful degradation when unconfigured
-- Global Cmd+K command palette for navigation and search across projects and tasks
-- Persisted activity feed / audit log per project, sourced from the same event pipeline as the live broadcast
-- Project management: create projects (the creator is the owner), invite and remove members as Manager or Member
-- Task management: title, description, priority, 4-state status, due date, assignee
-- Task comments with add and author-only delete
-- Personal "My Tasks" page with overdue detection and status filter tabs
-- Dashboard with personal stats, recent projects, completion rate; project analytics with Recharts
-- Scheduled email reminders: daily 8 AM emails for tasks due in the next 24h
-- Dark-first design system with light/dark/system theme support
-
-**Technical highlights:**
-- Designed and shipped a live collaboration feature end-to-end: Spring WebSocket/STOMP broadcast, a deliberately thin broadcast-only event payload, a STOMP `ChannelInterceptor` securing the socket (JWT on CONNECT, member-only project topics, client publishing blocked), and a frontend STOMP hook — verified with a raw protocol client and in a real browser against the full Docker Compose stack
-- Built a graceful-degradation pattern for an optional AI integration: a status endpoint the frontend checks once to hide affordances entirely rather than show a button that always fails, verified across all three real states (disabled / failing / working)
-- Diagnosed and fixed a real, previously-silent production deployment bug (missing `SPRING_PROFILES_ACTIVE` in Docker Compose causing the backend to ignore its configured datasource)
-- Migrated schema ownership from Hibernate auto-DDL to versioned Flyway migrations in production, keeping fast Hibernate `ddl-auto=update` iteration in dev — fail-fast startup in prod if secrets or DB config are missing, with zero insecure fallbacks
-- Stateless JWT auth: HS256 token generation, `OncePerRequestFilter` validation, auto-redirect on 401, localStorage rehydration on refresh
-- Found and fixed broken access control (any logged-in user could read, create and comment on any project's tasks by guessing a UUID): one service-layer `ProjectAccessService` (owner / manager / member checks) now guards every project, task and comment operation and the WebSocket; non-members get the same 404 as a missing id, so ids can't be probed
-- Closed related holes found along the way: ADMIN self-registration, the demo-account seeder running in production, forgeable WebSocket events, and a status filter that always returned 500
-- Measured, not assumed, a composite `tasks(project_id, status)` index on 100,000 seeded tasks (MySQL 8, `EXPLAIN ANALYZE`, medians of 15 runs): 4× fewer rows examined and about 2.5× faster on status-filtered lists of a 25,000-task project, and no gain on unfiltered lists — reported as such
-- `Promise.all()` for parallel API calls — eliminated N+1 sequential fetches on the dashboard and project detail page
-- JPQL custom query for project visibility; cascade delete via JPA `orphanRemoval = true`
-- Multi-stage Docker builds (JDK→JRE backend, Next.js standalone frontend); Compose with MySQL healthcheck and profile-aware backend startup
-- 57 frontend tests (Jest + RTL) + 183 backend tests across 25 classes (JUnit 5 + Mockito, plus real-JWT integration tests on in-memory H2 covering owner / member / non-member for every project, task and comment endpoint, and a real-WebSocket test)
-
-**Numbers to use in resume bullets:**
-- 26 REST API endpoints across 9 controllers, plus 1 WebSocket (STOMP) endpoint
-- 25 frontend API functions across 9 API modules
-- 57 frontend tests across 5 suites; 183 backend tests across 25 classes
-- 6 JPA entities, 4 task statuses, 2 project member roles (Manager / Member) plus the project owner
-- 1-command Docker Compose setup (3 containers: MySQL + Spring Boot + Next.js)
-
----
-
-*Last updated: November 2026 — authorization hardening (project access control, WebSocket security, registration, seeder), real-JWT test suite on H2, measured task-list index, and full Docker Compose verification. Earlier: production-hardening pass + real-time collaboration, AI assistant, command palette, and activity feed.*
