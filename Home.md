@@ -67,7 +67,7 @@ TaskForge is a full-stack project management platform inspired by Jira and Trell
 | Password Hashing | BCryptPasswordEncoder | 10 rounds |
 | Email | Spring Boot Starter Mail | Gmail SMTP |
 | Scheduling | `@EnableScheduling` + `@Scheduled` | Daily 8 AM reminders |
-| API Docs | Springdoc OpenAPI | 2.8.8 — Swagger UI |
+| API Docs | Springdoc OpenAPI | 2.1.0 — Swagger UI |
 | Build | Maven (mvnw wrapper) | 3.x |
 | Container | Docker (eclipse-temurin:17) | Multi-stage build |
 | Testing | JUnit 5 + Mockito + H2 | integration tests run on in-memory H2 (MySQL mode) under a `test` profile — no MySQL needed |
