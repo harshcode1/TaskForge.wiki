@@ -683,7 +683,7 @@ Optional, OpenAI-backed, and designed to degrade completely gracefully:
 | Suite | Tests | Key Coverage |
 |---|---|---|
 | `api.test.js` | 20 | API functions, request/response interceptors |
-| `CommentSection.test.jsx` | 11 | Field mapping, author nesting, delete auth, optimistic UI |
+| `CommentSection.test.jsx` | 11 | Field mapping, author nesting, delete auth, add / remove |
 | `KanbanBoard.test.jsx` | 7 | 4 columns including PENDING, task placement |
 | `TaskModal.test.jsx` | 12 | Status dropdown, create/edit modes, validation |
 | `ProjectsPage.test.jsx` | 7 | Edit dialog, update call, local state update |
